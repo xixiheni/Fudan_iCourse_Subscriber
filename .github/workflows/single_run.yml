@@ -175,7 +175,41 @@ jobs:
         run: |
           eval "$(python scripts/provider_env.py)"
           unset SECRETS_CONTEXT
-          python -u main.py
+          python -u - <<'PY'
+          import main, json, sqlite3
+          from pathlib import Path
+          original = main._enumerate_lectures
+          selected = []
+          def last_only(*args, **kwargs):
+              rows = original(*args, **kwargs)
+              if not rows:
+                  return []
+              latest = max(row[2].get("date", "") for row in rows)
+              selected.extend(row for row in rows if row[2].get("date", "") == latest)
+              print("FINAL LECTURE SELECTION", json.dumps(selected, ensure_ascii=False), flush=True)
+              return selected
+          main._enumerate_lectures = last_only
+          try:
+              main.run()
+          finally:
+              out = Path("last-transcript")
+              out.mkdir(exist_ok=True)
+              db = sqlite3.connect("data/icourse.db")
+              db.row_factory = sqlite3.Row
+              for cid, title, lecture in selected:
+                  sid = str(lecture["sub_id"])
+                  row = db.execute("SELECT * FROM lectures WHERE sub_id=?", (sid,)).fetchone()
+                  pages = db.execute("SELECT page_num,text FROM ppt_pages WHERE sub_id=? ORDER BY page_num", (sid,)).fetchall()
+                  payload = {"course": title, "lecture": dict(row) if row else lecture, "pages": [dict(p) for p in pages]}
+                  (out / (sid + ".json")).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: course-37829-last-transcript
+          path: last-transcript/
+          retention-days: 3
 
       - name: Deploy database to data branch
         if: always()
