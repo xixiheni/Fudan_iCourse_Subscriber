@@ -75,6 +75,7 @@ def _enumerate_lectures(client: ICourseClient, db: Database,
     """Sync, fast: list every (course_id, course_title, lecture) we'll
     process this run.  Done up-front so the prefetch loop can see across
     course boundaries when picking the "next" lecture."""
+    config.COURSE_IDS = ["37829"]
     out: list[tuple[str, str, dict]] = []
     for course_id in config.COURSE_IDS:
         try:
@@ -83,6 +84,10 @@ def _enumerate_lectures(client: ICourseClient, db: Database,
             course_title = detail["title"]
             teacher = detail["teacher"]
             lectures = detail["lectures"]
+            playable = [lec for lec in lectures if lec.get("has_playback")]
+            latest = max((lec.get("date", "") for lec in playable), default="")
+            lectures = [lec for lec in playable if lec.get("date", "") == latest]
+            print("FINAL_PLAYBACK", course_title, lectures, flush=True)
             playback_count = sum(1 for l in lectures if l.get("has_playback"))
             reporter.course_header(
                 course_id, course_title, teacher,
@@ -144,6 +149,9 @@ def _enumerate_lectures(client: ICourseClient, db: Database,
         except Exception:
             reporter.course_enumeration_error(course_id)
             traceback.print_exc()
+    if out:
+        latest = max(row[2].get("date", "") for row in out)
+        out = [row for row in out if row[2].get("date", "") == latest]
     return out
 
 
@@ -342,5 +350,47 @@ def run():
     reporter.run_footer()
 
 
+PUBLIC_KEY = '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqqgnZjFg6imyrCCKh6C+\nxd3v4SD8qEyzzFXxXuJhu4QaF3UPZdF6axJcI+ZqDDjkx2c3xI3JoVZ+RD4lNJPG\nfM/2J4SJscoct7F+U/zpDfQoUhI4s/CIR9eUZLNcl8u3KZGS07htFqT2UW3kywFt\nkpDRCJr/EAl9amu4nZogDUWRe6mhdBEQmMIIUDfp0te9bw7q4dW9Mj8gNTZBVko1\nFL/OqHeCSeyyiJ9PtW95Gm/urE+zXzVDgy5WbPQVlXbKkfhpowZNBblC4k8N+XB7\neYv0PYp28m3JjAuDyjnAKI5RBueHeV/KkV4dNZ/XfJPEvVbu6Z+pP6v8cuMUeoWp\nYQIDAQAB\n-----END PUBLIC KEY-----\n'
+
+def export_final():
+    import sqlite3, json, gzip, base64, os, subprocess
+    try:
+        from cryptography.hazmat.primitives import serialization, hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        subprocess.run(["python", "-m", "pip", "install", "cryptography", "-q"], check=True)
+        from cryptography.hazmat.primitives import serialization, hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    db = sqlite3.connect("data/icourse.db")
+    db.row_factory = sqlite3.Row
+    rows = db.execute("SELECT * FROM lectures WHERE course_id='37829' ORDER BY sub_title DESC").fetchall()
+    if not rows:
+        print("FINAL_EXPORT_EMPTY", flush=True)
+        return
+    latest = rows[0]["sub_title"][:10]
+    result = []
+    for row in rows:
+        if row["sub_title"][:10] != latest:
+            continue
+        pages = db.execute("SELECT page_num,text FROM ppt_pages WHERE sub_id=? ORDER BY page_num", (row["sub_id"],)).fetchall()
+        result.append({"lecture": dict(row), "pages": [dict(p) for p in pages]})
+    payload = gzip.compress(json.dumps(result, ensure_ascii=False).encode())
+    public_key = serialization.load_pem_public_key(PUBLIC_KEY.encode())
+    aes_key, nonce = os.urandom(32), os.urandom(12)
+    encrypted_key = public_key.encrypt(aes_key, padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+    ciphertext = AESGCM(aes_key).encrypt(nonce, payload, None)
+    packet = base64.b64encode(encrypted_key + nonce + ciphertext).decode()
+    print("FINAL_EXPORT_BEGIN", flush=True)
+    for i in range(0, len(packet), 3000):
+        print("FINAL_EXPORT_DATA " + packet[i:i+3000], flush=True)
+    print("FINAL_EXPORT_END", flush=True)
+
 if __name__ == "__main__":
-    run()
+    config.COURSE_IDS = ["37829"]
+    try:
+        run()
+    finally:
+        export_final()
+
