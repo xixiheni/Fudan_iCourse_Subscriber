@@ -17,7 +17,10 @@ def main():
     parser.add_argument("--course-id", required=True)
     parser.add_argument("--sub-ids", default="", help="Comma-separated lecture IDs; empty exports all lectures")
     parser.add_argument("--output", default="ppt-images")
+    parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
+    if not 1 <= args.workers <= 20:
+        parser.error("--workers must be between 1 and 20")
     selected = {value.strip() for value in args.sub_ids.split(",") if value.strip()}
     vpn = None
     try:
@@ -46,7 +49,9 @@ def main():
             if selected and sub_id not in selected:
                 continue
             items = client.get_ppt_list(args.course_id, sub_id)
-            rows = archive_ppt_images(client, args.course_id, sub_id, items, args.output)
+            print(f"Downloading {lecture['sub_title']} [{sub_id}]: {len(items)} images", flush=True)
+            rows = archive_ppt_images(client, args.course_id, sub_id, items, args.output,
+                                      download_workers=args.workers)
             saved = sum(row["status"] == "saved" for row in rows)
             failed += len(rows) - saved
             print(f"{lecture['sub_title']} [{sub_id}]: {saved}/{len(rows)} images saved", flush=True)

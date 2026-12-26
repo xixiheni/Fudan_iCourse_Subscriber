@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from PIL import Image
 
@@ -32,7 +33,8 @@ def _identity(value):
     return value
 
 
-def archive_ppt_images(client, course_id, sub_id, items, directory, cached=None):
+def archive_ppt_images(client, course_id, sub_id, items, directory, cached=None,
+                       download_workers=1):
     """Archive every listed page, including previously OCR'd and duplicate pages.
 
     The manifest contains no authenticated image URLs. Successful original
@@ -43,7 +45,7 @@ def archive_ppt_images(client, course_id, sub_id, items, directory, cached=None)
 
     folder = Path(directory) / _identity(course_id) / _identity(sub_id)
     folder.mkdir(parents=True, exist_ok=True)
-    cached = cached or {}
+    cached = dict(cached or {})
     with _archive_lock:
         manifest = folder / "manifest.json"
         previous = {}
@@ -55,6 +57,33 @@ def archive_ppt_images(client, course_id, sub_id, items, directory, cached=None)
                 }
             except (ValueError, KeyError, TypeError):
                 previous = {}
+        def reusable(item, number):
+            old = previous.get(number, {})
+            filename = old.get("file", "")
+            path = folder / filename
+            valid = (
+                old.get("status") == "saved"
+                and old.get("source_id") == item.get("id")
+                and old.get("created_sec") == int(item.get("created_sec", 0))
+                and filename and Path(filename).name == filename
+                and path.is_file()
+            )
+            return valid and hashlib.sha256(path.read_bytes()).hexdigest() == old.get("sha256")
+
+        if download_workers > 1:
+            with ThreadPoolExecutor(max_workers=download_workers) as pool:
+                futures = {}
+                for number, item in enumerate(items, start=1):
+                    number = int(item.get("page_num", number))
+                    if number not in cached and not reusable(item, number):
+                        futures[pool.submit(fetch_ppt_image, client, item)] = number
+                for future in as_completed(futures):
+                    number = futures[future]
+                    try:
+                        cached[number] = future.result()
+                    except Exception:
+                        cached[number] = None
+
         rows = []
         for number, item in enumerate(items, start=1):
             page_num = int(item.get("page_num", number))
@@ -62,21 +91,12 @@ def archive_ppt_images(client, course_id, sub_id, items, directory, cached=None)
             row = dict(page_num=page_num, created_sec=seconds,
                        source_id=item.get("id"), status="failed")
             old = previous.get(page_num, {})
-            filename = old.get("file", "")
-            old_file = folder / filename
-            reusable = (
-                old.get("status") == "saved"
-                and old.get("source_id") == row["source_id"]
-                and old.get("created_sec") == seconds
-                and filename and Path(filename).name == filename
-                and old_file.is_file()
-            )
-            if reusable and hashlib.sha256(old_file.read_bytes()).hexdigest() == old.get("sha256"):
+            if reusable(item, page_num):
                 rows.append(old)
                 continue
             try:
                 image_bytes = cached.get(page_num)
-                if image_bytes is None:
+                if page_num not in cached:
                     image_bytes = fetch_ppt_image(client, item)
                 if image_bytes is None:
                     raise ValueError("Image download returned no bytes")
