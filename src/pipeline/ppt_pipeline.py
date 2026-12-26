@@ -42,6 +42,7 @@ invalid / failed pages naturally drop out of the LLM prompt.
 from __future__ import annotations
 
 import threading
+import os
 from concurrent.futures import Future, as_completed
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -295,6 +296,19 @@ class PPTPipeline:
         # prefetch already warmed the cache.
         self._scheduler.image_cache.schedule(client, course_id, sub_id)
         ppt_items, cached = self._scheduler.image_cache.wait(sub_id)
+        image_directory = os.environ.get("PPT_IMAGE_DIR", "").strip()
+        if image_directory:
+            from src.data.ppt_images import archive_ppt_images
+
+            try:
+                rows = archive_ppt_images(
+                    client, course_id, sub_id, ppt_items or [],
+                    image_directory, cached,
+                )
+                saved = sum(row["status"] == "saved" for row in rows)
+                print(f"    [PPT archive] {sub_id}: {saved}/{len(rows)} saved", flush=True)
+            except Exception as error:
+                print(f"    [PPT archive] {sub_id}: {type(error).__name__}", flush=True)
         inserted = 0
         if ppt_items:
             inserted = self._db.insert_ppt_pages_pending(sub_id, ppt_items)
