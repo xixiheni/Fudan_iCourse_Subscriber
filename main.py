@@ -303,6 +303,8 @@ def _crawl_semester_catalog(client: ICourseClient, db: Database,
 
 def run():
     """Single execution of the full pipeline."""
+    # This temporary branch is dedicated to the four requested recordings.
+    config.COURSE_IDS = ["38346"]
     reporter = Reporter()
     reporter.run_header()
 
