@@ -115,6 +115,16 @@ def _enumerate_lectures(client: ICourseClient, db: Database,
                     reporter.course_dedup_skip(title, lec["sub_id"])
             lectures = deduped
 
+            # One-time, course-scoped run: process only the final four
+            # recordings requested by the repository owner.
+            if str(course_id) == "38346":
+                lectures = sorted(
+                    (lec for lec in lectures if lec.get("has_playback")),
+                    key=lambda lec: (lec.get("date", ""), lec.get("sub_title", "")),
+                )[-4:]
+                reporter.info("  [Selection] Final four recordings: " +
+                              ", ".join(lec.get("sub_title", "") for lec in lectures))
+
             known_processed = db.get_processed_sub_ids(course_id)
             new_lectures = [
                 lec for lec in lectures

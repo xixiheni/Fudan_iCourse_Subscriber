@@ -177,6 +177,18 @@ jobs:
           unset SECRETS_CONTEXT
           python -u main.py
 
+      - name: Export course 38346 study data encrypted
+        if: always()
+        run: python scripts/export_course38346.py
+
+      - name: Upload encrypted study data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: course38346-encrypted-study-data
+          path: data/course38346.enc.json
+          if-no-files-found: warn
+
       - name: Deploy database to data branch
         if: always()
         env:
